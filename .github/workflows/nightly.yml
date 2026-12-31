@@ -114,7 +114,13 @@ jobs:
         run: |
           # Only a forced rebuild of the same commit on the same day finds its tag taken.
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          gh release create "$TAG" publish/* --title "$TITLE" --notes-file notes.md --latest
+          # The releases page sorts by the tagged commit's date: each nightly gets a commit of its own.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "$TITLE"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+          gh release create "$TAG" publish/* --verify-tag --title "$TITLE" --notes-file notes.md --latest
       - name: Drop the oldest releases
         run: |
           gh release list --limit 100 --json tagName -q ".[$KEEP_RELEASES:][].tagName" | while read -r old; do
