@@ -1,7 +1,8 @@
 # Kite Ground Control — Pre-release build: nightly.yml for the release line. When SOURCE_BRANCH of
 # b14ckyy/Kite-GC moved, builds it and publishes one release here per build (`rc-<date>-<sha8>`).
 # Keep it in step with nightly.yml: the two differ in the `env` block, the schedule and the names only.
-# After a final release, point SOURCE_BRANCH at the line that gets the next fixes.
+# Runs only while a version is in its release-candidate phase: disable the workflow after the final,
+# and for the next candidate phase point SOURCE_BRANCH at that release line and enable it again.
 
 name: Pre-release build
 
