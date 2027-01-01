@@ -123,11 +123,11 @@ jobs:
         run: |
           # Only a forced rebuild of the same commit on the same day finds its tag taken.
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          # The releases page sorts by the tagged commit's date: each build gets a commit of its own.
+          # The releases page sorts by the tagged commit's date: each build gets a commit of its own. It has
+          # an empty tree: a tag that carries a workflow file differing from main's is refused for this token.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git commit --allow-empty -m "$TITLE"
-          git tag "$TAG"
+          git tag "$TAG" "$(git commit-tree "$(git mktree </dev/null)" -m "$TITLE")"
           git push origin "refs/tags/$TAG"
           gh release create "$TAG" publish/* --verify-tag --title "$TITLE" --notes-file notes.md $RELEASE_FLAGS
       - name: Drop the oldest releases
