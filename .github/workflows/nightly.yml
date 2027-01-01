@@ -1,6 +1,8 @@
 # Kite Ground Control — Nightly build: when `development` of b14ckyy/Kite-GC moved, builds it with that
 # repository's release.yml and publishes one release here per build. The tag carries the built commit
 # (`nightly-<date>-<sha8>`), which is all the state this workflow keeps.
+# prerelease.yml is this file for the release line: keep the two in step, they differ in the `env` block,
+# the schedule and the names only.
 
 name: Nightly build
 
@@ -11,7 +13,7 @@ on:
   workflow_dispatch:
     inputs:
       force:
-        description: Build even if development has not moved
+        description: Build even if the branch has not moved
         type: boolean
         default: false
 
@@ -24,6 +26,12 @@ concurrency:
 
 env:
   SOURCE_REPO: b14ckyy/Kite-GC
+  SOURCE_BRANCH: development
+  # Both build lines publish into this repository: each one sees and prunes only its own tags.
+  TAG_PREFIX: nightly
+  TITLE_PREFIX: Kite GC Nightly
+  NOTES_KIND: nightly
+  RELEASE_FLAGS: --prerelease --latest=false
   NIGHTLY_ASSETS: '*_portable.zip'
   # Windows x64, Linux x64, Linux arm64: a build that lost one is not published.
   NIGHTLY_ASSET_COUNT: 3
@@ -38,16 +46,17 @@ jobs:
       previous: ${{ steps.head.outputs.previous }}
       build: ${{ steps.head.outputs.build }}
     steps:
-      - name: Compare development with the newest nightly
+      - name: Compare the branch with the newest build
         id: head
         env:
           GH_TOKEN: ${{ github.token }}
           FORCE: ${{ inputs.force }}
         run: |
-          sha=$(gh api "repos/$SOURCE_REPO/commits/heads/development" -q .sha)
-          tag=$(gh release list -R "$GITHUB_REPOSITORY" --limit 1 --json tagName -q '.[0].tagName // ""')
+          sha=$(gh api "repos/$SOURCE_REPO/commits/heads/$SOURCE_BRANCH" -q .sha)
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName \
+            -q "[.[].tagName | select(startswith(\"$TAG_PREFIX-\"))][0] // \"\"")
           previous=${tag##*-}
-          echo "development: $sha · newest nightly: ${tag:-none}"
+          echo "$SOURCE_BRANCH: $sha · newest build: ${tag:-none}"
           echo "sha=$sha" >> "$GITHUB_OUTPUT"
           # A forced rebuild of the same commit lists nothing instead of an empty range.
           [ "$previous" = "${sha::8}" ] || echo "previous=$previous" >> "$GITHUB_OUTPUT"
@@ -55,7 +64,7 @@ jobs:
             echo "build=true" >> "$GITHUB_OUTPUT"
           else
             echo "build=false" >> "$GITHUB_OUTPUT"
-            echo "::notice::development has not moved since $tag — nothing to build."
+            echo "::notice::$SOURCE_BRANCH has not moved since $tag — nothing to build."
           fi
 
   # The build plan is development's own, so a change to it over there needs nothing here.
@@ -103,26 +112,27 @@ jobs:
         run: |
           version=$(node -p "require('./src/package.json').version")
           date=$(date -u +%F)
-          echo "TAG=nightly-${date//-/}-${SHA::8}" >> "$GITHUB_ENV"
-          echo "TITLE=Kite GC Nightly $version · $date · ${SHA::8}" >> "$GITHUB_ENV"
+          echo "TAG=$TAG_PREFIX-${date//-/}-${SHA::8}" >> "$GITHUB_ENV"
+          echo "TITLE=$TITLE_PREFIX $version · $date · ${SHA::8}" >> "$GITHUB_ENV"
           since=()
           [ -n "$PREVIOUS" ] && since=(--since "$PREVIOUS")
-          python3 scripts/nightly-notes.py --source src --repo "$SOURCE_REPO" \
-            --version "$version" --sha "$SHA" --date "$date" "${since[@]}" > notes.md
+          python3 scripts/nightly-notes.py --source src --repo "$SOURCE_REPO" --kind "$NOTES_KIND" \
+            --branch "$SOURCE_BRANCH" --version "$version" --sha "$SHA" --date "$date" "${since[@]}" > notes.md
           cat notes.md
       - name: Publish
         run: |
           # Only a forced rebuild of the same commit on the same day finds its tag taken.
           gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
-          # The releases page sorts by the tagged commit's date: each nightly gets a commit of its own.
+          # The releases page sorts by the tagged commit's date: each build gets a commit of its own.
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
           git commit --allow-empty -m "$TITLE"
           git tag "$TAG"
           git push origin "refs/tags/$TAG"
-          gh release create "$TAG" publish/* --verify-tag --title "$TITLE" --notes-file notes.md --latest
+          gh release create "$TAG" publish/* --verify-tag --title "$TITLE" --notes-file notes.md $RELEASE_FLAGS
       - name: Drop the oldest releases
         run: |
-          gh release list --limit 100 --json tagName -q ".[$KEEP_RELEASES:][].tagName" | while read -r old; do
+          gh release list --limit 100 --json tagName \
+            -q "[.[].tagName | select(startswith(\"$TAG_PREFIX-\"))][$KEEP_RELEASES:][]" | while read -r old; do
             gh release delete "$old" --cleanup-tag --yes
           done

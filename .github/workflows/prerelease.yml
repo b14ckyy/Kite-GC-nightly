@@ -1,0 +1,137 @@
+# Kite Ground Control — Pre-release build: nightly.yml for the release line. When SOURCE_BRANCH of
+# b14ckyy/Kite-GC moved, builds it and publishes one release here per build (`rc-<date>-<sha8>`).
+# Keep it in step with nightly.yml: the two differ in the `env` block, the schedule and the names only.
+# After a final release, point SOURCE_BRANCH at the line that gets the next fixes.
+
+name: Pre-release build
+
+on:
+  schedule:
+    # Half an hour after the nightly, off the full hour.
+    - cron: '47 2 * * *'
+  workflow_dispatch:
+    inputs:
+      force:
+        description: Build even if the branch has not moved
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: prerelease
+  cancel-in-progress: false
+
+env:
+  SOURCE_REPO: b14ckyy/Kite-GC
+  SOURCE_BRANCH: release/2.0.x
+  # Both build lines publish into this repository: each one sees and prunes only its own tags.
+  TAG_PREFIX: rc
+  TITLE_PREFIX: Kite GC pre-release build
+  NOTES_KIND: prerelease
+  RELEASE_FLAGS: --latest
+  NIGHTLY_ASSETS: '*_portable.zip'
+  # Windows x64, Linux x64, Linux arm64: a build that lost one is not published.
+  NIGHTLY_ASSET_COUNT: 3
+  KEEP_RELEASES: 10
+
+jobs:
+  check:
+    name: Anything new?
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.head.outputs.sha }}
+      previous: ${{ steps.head.outputs.previous }}
+      build: ${{ steps.head.outputs.build }}
+    steps:
+      - name: Compare the branch with the newest build
+        id: head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          FORCE: ${{ inputs.force }}
+        run: |
+          sha=$(gh api "repos/$SOURCE_REPO/commits/heads/$SOURCE_BRANCH" -q .sha)
+          tag=$(gh release list -R "$GITHUB_REPOSITORY" --limit 100 --json tagName \
+            -q "[.[].tagName | select(startswith(\"$TAG_PREFIX-\"))][0] // \"\"")
+          previous=${tag##*-}
+          echo "$SOURCE_BRANCH: $sha · newest build: ${tag:-none}"
+          echo "sha=$sha" >> "$GITHUB_OUTPUT"
+          # A forced rebuild of the same commit lists nothing instead of an empty range.
+          [ "$previous" = "${sha::8}" ] || echo "previous=$previous" >> "$GITHUB_OUTPUT"
+          if [ "$previous" != "${sha::8}" ] || [ "$FORCE" = "true" ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::$SOURCE_BRANCH has not moved since $tag — nothing to build."
+          fi
+
+  # The release line's release.yml cannot be called; development's is the same plan with the call inputs.
+  build:
+    needs: check
+    if: needs.check.outputs.build == 'true'
+    uses: b14ckyy/Kite-GC/.github/workflows/release.yml@development
+    with:
+      repository: b14ckyy/Kite-GC
+      ref: ${{ needs.check.outputs.sha }}
+      portable_only: true
+
+  publish:
+    name: Publish the pre-release build
+    needs: [check, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      SHA: ${{ needs.check.outputs.sha }}
+      PREVIOUS: ${{ needs.check.outputs.previous }}
+    steps:
+      - uses: actions/checkout@v5
+      # Full history: the release text lists the merges since the previous build.
+      - uses: actions/checkout@v5
+        with:
+          repository: ${{ env.SOURCE_REPO }}
+          ref: ${{ needs.check.outputs.sha }}
+          fetch-depth: 0
+          path: src
+      - uses: actions/download-artifact@v5
+        with:
+          path: artifacts
+          pattern: kite-gc-*
+          merge-multiple: true
+      - name: Pick the files to publish
+        run: |
+          mkdir publish
+          find artifacts -type f -name "$NIGHTLY_ASSETS" -exec mv {} publish/ \;
+          ls -l publish
+          test "$(ls publish | wc -l)" -eq "$NIGHTLY_ASSET_COUNT" \
+            || { echo "::error::expected $NIGHTLY_ASSET_COUNT files matching $NIGHTLY_ASSETS"; exit 1; }
+      - name: Write the release text
+        run: |
+          version=$(node -p "require('./src/package.json').version")
+          date=$(date -u +%F)
+          echo "TAG=$TAG_PREFIX-${date//-/}-${SHA::8}" >> "$GITHUB_ENV"
+          echo "TITLE=$TITLE_PREFIX $version · $date · ${SHA::8}" >> "$GITHUB_ENV"
+          since=()
+          [ -n "$PREVIOUS" ] && since=(--since "$PREVIOUS")
+          python3 scripts/nightly-notes.py --source src --repo "$SOURCE_REPO" --kind "$NOTES_KIND" \
+            --branch "$SOURCE_BRANCH" --version "$version" --sha "$SHA" --date "$date" "${since[@]}" > notes.md
+          cat notes.md
+      - name: Publish
+        run: |
+          # Only a forced rebuild of the same commit on the same day finds its tag taken.
+          gh release delete "$TAG" --cleanup-tag --yes 2>/dev/null || true
+          # The releases page sorts by the tagged commit's date: each build gets a commit of its own.
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit --allow-empty -m "$TITLE"
+          git tag "$TAG"
+          git push origin "refs/tags/$TAG"
+          gh release create "$TAG" publish/* --verify-tag --title "$TITLE" --notes-file notes.md $RELEASE_FLAGS
+      - name: Drop the oldest releases
+        run: |
+          gh release list --limit 100 --json tagName \
+            -q "[.[].tagName | select(startswith(\"$TAG_PREFIX-\"))][$KEEP_RELEASES:][]" | while read -r old; do
+            gh release delete "$old" --cleanup-tag --yes
+          done
